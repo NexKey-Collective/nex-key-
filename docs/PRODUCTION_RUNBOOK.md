@@ -62,3 +62,33 @@ Daily personalized notifications are not implemented by this application. Copy n
 - [Firebase authentication dependency setup](https://firebase.google.com/docs/auth/web/custom-dependencies)
 - [Railway monorepo root/config settings](https://docs.railway.com/deployments/monorepo)
 - [Vite 7 Node requirements](https://v7.vite.dev/guide/migration.html)
+
+## Outbound GHL contact sync
+
+Set backend secrets `GHL_PRIVATE_INTEGRATION_TOKEN` (sub-account Private Integration with `contacts.write`) and `GHL_LOCATION_ID`. Keep the token in backend environment settings. The inbound `GHL_WEBHOOK_SECRET` serves a separate purpose.
+
+Set `GHL_CUSTOM_FIELD_IDS` to the JSON mapping in `Backend/.env.example`, replacing every empty value with the corresponding GHL contact custom field ID. Use text fields for the mapped preferences and a multi-line text field for `weights`, which contains JSON. `zipCodes` contains the signup ZIP codes of interest. `zipCode` and `radiusMiles` contain the Buy Box matching location. Name, email, and phone use standard GHL contact fields. Use the existing preferred-state/city/strategy fields when compatible with text values. The service sends comma-separated lists and preserves leading zeros in ZIP codes.
+
+After account email verification, profile saves, Buy Box creates/updates/deletes, matching-setting saves, and account sync enqueue delivery in Firestore `ghlContactSync`, keyed by Firebase UID. The backend worker checks every ten seconds and retries failed delivery with backoff up to one hour. It stores the GHL contact ID and uses it for future updates. Existing linked Buy Boxes supply their GHL contact ID. Initial contact upserts follow the location's duplicate-contact matching settings. Review those settings so email and phone match the intended existing contact.
+
+Without outbound credentials, changes remain queued. With credentials supplied, all field mappings must be configured before startup. Inspect each queue document's `status`, `lastError`, `contactId`, and `syncedAt` to verify delivery. A failed delivery retains its pending data across restarts. Account sync reconciles saved preferences again after an interrupted save. Existing users enter the queue when they next sign in or save preferences.
+
+After deployment, create a staging signup, confirm its standard contact details and ZIP fields in GHL, then save and edit its Buy Box and match settings. Confirm the same GHL contact changes and the Firestore job reaches `synced`. Test retry with a temporary invalid token, restore it, and confirm delivery resumes. Test edits while a delivery is running and verify the latest values arrive. Buy Box deletion clears the mapped Buy Box criteria while preserving signup ZIP codes and matching settings.
+
+API reference: https://marketplace.gohighlevel.com/docs/ghl/contacts/upsert-contact/index.html
+
+### NexKey Website Signups list
+
+Create a new contact Smart List named **NexKey Website Signups**, filtered to contacts whose tags include `nexkey-website-signup`. Every outbound website sync adds that tag through GHL's Add Tags endpoint. GHL creates the tag on first use. Save the filtered view as a new Smart List to make it available as a dedicated list tab. Include name, email, phone, and the mapped preference fields as columns as needed. The worker considers delivery complete after the contact update and list tag both succeed. A failed tag request retries using the saved contact ID.
+
+## Password recovery codes
+
+The forgot-password form offers email or SMS, followed by code entry and a new password. Set backend secrets `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_VERIFY_SERVICE_SID`. Configure a Twilio Verify service for SMS and connect a SendGrid email integration with an authenticated sender and verification-code template. Delivery uses Twilio Verify, and the Firebase Admin SDK changes the password after approval and revokes existing refresh tokens. Configure the Verify service code validity to 10 minutes to match the app.
+
+SMS recovery uses the phone number linked to the Firebase Authentication account. The signup phone field in Firestore is unverified and is insufficient for password recovery. Existing users can use email recovery. Verified phone enrollment must be available before offering SMS recovery to users who have only supplied an unverified signup phone. Google-only accounts should continue using Google sign-in.
+
+Configure Firestore TTL on `expiresAt` in `passwordRecoveryChallenges` and `passwordRecoveryLimits` to remove expired recovery metadata. Enforce backend-only access to these collections. The API enforces expiration independently of TTL deletion, permits five checks per challenge, and applies a shared 60-second destination cooldown plus an IP request limit. It returns the same request response for missing and ineligible accounts. Codes and passwords are never stored or logged by the app.
+
+Deploy and test email and SMS recovery on staging password accounts with verified recovery details. Confirm invalid and expired codes fail, resent codes respect cooldown, successful codes cannot be reused, a new password signs in, and old sessions are rejected. Verify an unverified signup phone cannot reset an account. Test provider outages and missing credentials. Without Twilio configuration the API returns a delivery-unavailable error.
+
+References: https://www.twilio.com/docs/verify/email and https://www.twilio.com/docs/verify/api/verification-check

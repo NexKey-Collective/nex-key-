@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { saveSignupProfile, syncUser } from "../services/api";
+import PasswordRecoveryForm from "../components/PasswordRecoveryForm";
 import logo from "../assets/logo.png";
 
 const PITCH_CHECKLIST = [
@@ -11,13 +13,17 @@ const PITCH_CHECKLIST = [
 ];
 
 export default function LoginPage() {
-  const { loginWithEmail, signupWithEmail, loginWithGoogle, resetPassword } =
+  const { loginWithEmail, signupWithEmail, loginWithGoogle, retrySync } =
     useAuth();
   const navigate = useNavigate();
 
   const [searchParams] = useSearchParams();
   const signupRequested = searchParams.get("mode") === "signup";
   const [flipped, setFlipped] = useState(signupRequested);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [zipCodes, setZipCodes] = useState("");
+  const [profileUser, setProfileUser] = useState(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isSignup, setIsSignup] = useState(signupRequested);
@@ -37,19 +43,25 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      if (resetMode) {
-        try {
-          await resetPassword(email);
-        } catch (err) {
-          if (err.code !== "auth/user-not-found") throw err;
+      if (isSignup || profileUser) {
+        const zips = [...new Set(zipCodes.trim().split(/[\s,]+/))];
+        if (!name.trim() || !/^[+()\d\s.-]+$/.test(phone) ||
+            phone.replace(/\D/g, "").length < 7 || phone.replace(/\D/g, "").length > 15 ||
+            zips.length > 100 || !zips.every((zip) => /^\d{5}$/.test(zip))) {
+          setError("Enter your name, a valid phone number, and five-digit ZIP codes.");
+          return;
         }
-        setNotice(
-          "If an account exists for this email, you will receive a password reset link. Check your inbox and spam folder.",
-        );
-        return;
-      }
-      if (isSignup) {
-        await signupWithEmail(email, password);
+        if (!profileUser) {
+          const created = await signupWithEmail(email.trim(), password);
+          setProfileUser(created);
+        }
+        try {
+          await saveSignupProfile({ name: name.trim(), phone: phone.trim(), zipCodes: zips });
+        } catch {
+          setError("Your account is ready, but your details could not be saved. Please try again.");
+          return;
+        }
+        await retrySync();
       } else {
         await loginWithEmail(email, password);
       }
@@ -68,7 +80,19 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      await loginWithGoogle();
+      const current = await loginWithGoogle();
+      const { user } = await syncUser();
+      if (!user.name || !user.phone || !user.zipCodes?.length) {
+        setProfileUser(current);
+        setName(user.name || current.displayName || "");
+        setEmail(current.email || "");
+        setPhone(user.phone || "");
+        setZipCodes(user.zipCodes?.join(", ") || "");
+        setIsSignup(true);
+        setResetMode(false);
+        setFlipped(true);
+        return;
+      }
       navigate("/deals");
     } catch (err) {
       setError(
@@ -91,7 +115,7 @@ export default function LoginPage() {
     <div className="min-h-screen bg-[#f7f7f7] flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-md" style={{ perspective: "1600px" }}>
         <div
-          className="relative w-full min-h-[600px] transition-transform duration-700"
+          className={`relative w-full ${isSignup || resetMode ? "min-h-[900px]" : "min-h-[600px]"} transition-transform duration-700`}
           style={{
             transformStyle: "preserve-3d",
             transform: flipped ? "rotateY(180deg)" : "rotateY(0deg)",
@@ -219,7 +243,9 @@ export default function LoginPage() {
             >
               {resetMode
                 ? "Reset Password"
-                : isSignup
+                : profileUser
+                  ? "Complete Your Profile"
+                  : isSignup
                   ? "Create Account"
                   : "Welcome Back"}
             </h2>
@@ -238,10 +264,45 @@ export default function LoginPage() {
                 {notice}
               </p>
             )}
+            {resetMode ? (
+              <PasswordRecoveryForm onBack={() => {
+                setResetMode(false);
+                setError("");
+                setNotice("");
+              }} />
+            ) : <>
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+              {isSignup && (
+                <>
+                  {[
+                    { label: "Full name", value: name, change: setName, type: "text", autoComplete: "name", maxLength: 120 },
+                    { label: "Phone number", value: phone, change: setPhone, type: "tel", autoComplete: "tel", maxLength: 40 },
+                    { label: "ZIP codes of interest", value: zipCodes, change: setZipCodes, type: "text", autoComplete: "off", maxLength: 700 },
+                  ].map((field) => (
+                    <label key={field.label} className="flex flex-col gap-1.5 text-sm font-medium text-[#1a1a1a]">
+                      {field.label}
+                      <input
+                        aria-label={field.label}
+                        type={field.type}
+                        autoComplete={field.autoComplete}
+                        value={field.value}
+                        onChange={(event) => field.change(event.target.value)}
+                        required
+                        maxLength={field.maxLength}
+                        aria-describedby={field.label === "ZIP codes of interest" ? "zip-help" : undefined}
+                        className="w-full bg-[#f7f7f7] border border-black/[0.08] rounded-xl px-4 py-3 text-base outline-none focus:ring-2 focus:ring-[#bd2e3c]/30"
+                      />
+                      {field.label === "ZIP codes of interest" && (
+                        <span id="zip-help" className="text-xs font-normal text-[#717171]">Enter five-digit ZIP codes separated by commas, e.g. 10001, 07030.</span>
+                      )}
+                    </label>
+                  ))}
+                </>
+              )}
               <input
                 aria-label="Email"
                 autoComplete="email"
+                readOnly={Boolean(profileUser)}
                 type="email"
                 placeholder="Email"
                 value={email}
@@ -250,7 +311,7 @@ export default function LoginPage() {
                 className="w-full bg-[#f7f7f7] border border-black/[0.08] rounded-xl px-4 py-3 text-[16px] text-[#1a1a1a] placeholder:text-[rgba(26,26,26,0.5)] outline-none focus:ring-2 focus:ring-[#bd2e3c]/30 focus:border-[#bd2e3c]/30"
                 style={{ fontFamily: "'DM Sans', sans-serif" }}
               />
-              {!resetMode && (
+              {!profileUser && (
                 <input
                   aria-label="Password"
                   autoComplete={isSignup ? "new-password" : "current-password"}
@@ -272,26 +333,26 @@ export default function LoginPage() {
               >
                 {loading
                   ? "Loading..."
-                  : resetMode
-                    ? "Send reset link"
-                    : isSignup
-                      ? "Sign Up"
-                      : "Sign In"}
+                  : isSignup
+                    ? (profileUser ? "Save details" : "Sign Up")
+                    : "Sign In"}
               </button>
             </form>
-            {!isSignup && (
+            {!isSignup && !profileUser && (
               <button
                 className="mt-4 underline text-sm min-h-11"
                 onClick={() => {
-                  setResetMode(!resetMode);
+                  setResetMode(true);
                   setError("");
                   setNotice("");
                 }}
               >
-                {resetMode ? "Back to sign in" : "Forgot password?"}
+                Forgot password?
               </button>
             )}
 
+            </>}
+            {!profileUser && !resetMode && <>
             <div className="flex items-center gap-4 my-5">
               <div className="flex-1 h-px bg-black/[0.08]" />
               <span
@@ -347,6 +408,7 @@ export default function LoginPage() {
                 {isSignup ? "Sign In" : "Sign Up"}
               </button>
             </p>
+            </>}
           </div>
         </div>
       </div>

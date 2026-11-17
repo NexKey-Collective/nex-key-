@@ -1,3 +1,4 @@
+const { enqueueContactSync } = require("../services/ghlSyncService");
 const userBuyBoxService = require("../services/userBuyBoxService");
 const { validateBuyBoxInput } = require("../utils/buyBoxValidation");
 
@@ -45,6 +46,7 @@ const createBuyBox = async (req, res) => {
       email: req.user.email || "",
     });
 
+    await enqueueContactSync(req.user);
     return res.status(201).json({ success: true, buyBox });
   } catch (error) {
     console.error("Create Buy Box error:", error);
@@ -72,6 +74,7 @@ const updateBuyBox = async (req, res) => {
       });
     }
 
+    await enqueueContactSync(req.user);
     return res.status(200).json({ success: true, buyBox });
   } catch (error) {
     console.error("Update Buy Box error:", error);
@@ -88,6 +91,7 @@ const deleteBuyBox = async (req, res) => {
       return res.status(404).json({ error: "Buy Box not found" });
     }
 
+    await enqueueContactSync(req.user);
     return res.status(200).json({
       success: true,
       message: "Buy Box deleted",

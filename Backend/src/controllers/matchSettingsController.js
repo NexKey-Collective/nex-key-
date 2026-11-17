@@ -1,3 +1,4 @@
+const { enqueueContactSync } = require("../services/ghlSyncService");
 const matchSettingsService = require("../services/matchSettingsService");
 const { validateMatchSettingsInput } = require("../utils/matchSettingsValidation");
 
@@ -28,6 +29,7 @@ const updateMatchSettings = async (req, res) => {
 
     const settings = await matchSettingsService.upsertSettings(userId, req.body);
 
+    await enqueueContactSync(req.user);
     return res.status(200).json({ success: true, settings });
   } catch (error) {
     console.error("Update match settings error:", error);

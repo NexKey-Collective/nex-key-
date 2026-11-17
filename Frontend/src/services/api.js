@@ -188,3 +188,27 @@ export async function setFavorite(id, saved) {
     }),
   );
 }
+
+export async function saveSignupProfile(profile) {
+  return jsonResponse(await request(`${API_URL}/auth/profile`, {
+    method: "PUT",
+    headers: await getAuthHeaders(),
+    body: JSON.stringify(profile),
+  }));
+}
+
+export async function requestRecoveryCode(channel, destination) {
+  return jsonResponse(await request(`${API_URL}/auth/password-recovery/request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ channel, destination }),
+  }));
+}
+
+export async function resetWithRecoveryCode(challengeId, code, password) {
+  return jsonResponse(await request(`${API_URL}/auth/password-recovery/complete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ challengeId, code, password }),
+  }));
+}

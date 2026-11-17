@@ -198,6 +198,7 @@ test("buyer journey creates/edits owned preferences and match settings; another 
     },
   });
   const buyer = load("controllers/buyerController.js", {
+    "../services/ghlSyncService": { enqueueContactSync: async () => {} },
     "../services/userBuyBoxService": {
       findByUserId: async (uid) => boxes.get(uid),
       createForUser: async (uid, value) => {
@@ -213,6 +214,7 @@ test("buyer journey creates/edits owned preferences and match settings; another 
     },
   });
   const matchSettings = load("controllers/matchSettingsController.js", {
+    "../services/ghlSyncService": { enqueueContactSync: async () => {} },
     "../services/matchSettingsService": {
       getSettings: async (uid) => settings.get(uid),
       upsertSettings: async (uid, value) => {
@@ -521,4 +523,38 @@ test("GHL exit strategies do not incorrectly count as a missing deal type", () =
     ).score,
     100,
   );
+});
+
+
+test("signup profiles persist only contact details under the verified token UID and validate inputs", async () => {
+  const profiles = new Map();
+  const queued = [];
+  const controller = load("controllers/authController.js", {
+    "../pipelines/userSetup": async () => ({}),
+    "../services/ghlSyncService": { enqueueContactSync: async (identity) => queued.push(identity.uid) },
+    "../config/firestore": {
+      collection: (name) => ({ doc: (uid) => ({
+        set: async (data) => profiles.set(`${name}/${uid}`, data),
+      }) }),
+    },
+  });
+  const response = () => ({
+    statusCode: 200,
+    status(value) { this.statusCode = value; return this; },
+    json(value) { this.body = value; return this; },
+  });
+  const body = { name: " Test Buyer ", phone: "+12125550123", zipCodes: ["07030", "10001", "07030"], role: "admin", uid: "another-user" };
+  const saved = response();
+  await controller.saveProfile({ user: { uid: "buyer" }, body }, saved);
+  assert.equal(saved.statusCode, 200);
+  const profile = JSON.parse(JSON.stringify(profiles.get("userProfiles/buyer")));
+  assert.deepEqual(profile, { name: "Test Buyer", phone: "+12125550123", zipCodes: ["07030", "10001"] });
+  assert.equal(profiles.has("userProfiles/another-user"), false);
+  assert.deepEqual(queued, ["buyer"]);
+  for (const invalid of [{ name: " " }, { phone: "123" }, { zipCodes: [7030] }, { zipCodes: [] }, { zipCodes: ["ABCDE"] }]) {
+    const result = response();
+    await controller.saveProfile({ user: { uid: "buyer" }, body: { ...body, ...invalid } }, result);
+    assert.equal(result.statusCode, 400);
+  }
+  assert.equal(queued.length, 1);
 });

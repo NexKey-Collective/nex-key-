@@ -49,6 +49,7 @@ const app = createApp({
     return true;
   },
 });
+const stopGhlSync = require("./services/ghlSyncService").startGhlSyncWorker();
 const server = app.listen(process.env.PORT || 3000, () =>
   console.log(JSON.stringify({ event: "started" })),
 );
@@ -56,6 +57,7 @@ server.requestTimeout = 30000;
 server.headersTimeout = 15000;
 for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => {
+    stopGhlSync();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10000).unref();
   });

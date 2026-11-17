@@ -26,6 +26,11 @@ async function fixtures(page, overrides = {}) {
     detailStatus: 200,
     outbox: [],
     score: 92,
+    recoveryRequests: [],
+    recoveryCompleted: false,
+    profile: null,
+    profileFailures: 0,
+    signupCount: 0,
     ...overrides,
   };
   const jwt = () =>
@@ -68,6 +73,7 @@ async function fixtures(page, overrides = {}) {
       });
     if (url.hostname === "identitytoolkit.googleapis.com") {
       const body = req.postDataJSON() || {};
+      if (url.pathname.endsWith("accounts:signUp")) state.signupCount++;
       if (url.pathname.endsWith("accounts:sendOobCode")) {
         state.outbox.push(body.requestType);
         return json({ email: "buyer@example.com" });
@@ -110,6 +116,20 @@ async function fixtures(page, overrides = {}) {
       });
     if (url.pathname.startsWith("/api/")) {
       const body = req.postData() ? req.postDataJSON() : {};
+      if (url.pathname === "/api/auth/password-recovery/request") {
+        state.recoveryRequests.push(body);
+        return json({ challengeId: "a".repeat(64), message: "If this matches an eligible account, a verification code will arrive shortly." });
+      }
+      if (url.pathname === "/api/auth/password-recovery/complete") {
+        if (body.code !== "123456") return json({ error: "The code is invalid or expired." }, 400);
+        state.recoveryCompleted = true;
+        return json({ message: "Your password has been reset. Sign in with your new password." });
+      }
+      if (url.pathname === "/api/auth/profile") {
+        if (state.profileFailures-- > 0) return json({ error: "Profile unavailable" }, 503);
+        state.profile = body;
+        return json({ profile: body });
+      }
       if (url.pathname === "/api/auth/sync") {
         if (state.syncFailures-- > 0)
           return json({ error: "Sync unavailable" }, 503);
@@ -118,6 +138,7 @@ async function fixtures(page, overrides = {}) {
             id: "airtable-user",
             firebaseUid: "test-buyer",
             hasBuyBox: !!state.box,
+            ...state.profile,
           },
         });
       }
@@ -174,10 +195,8 @@ async function fixtures(page, overrides = {}) {
 }
 async function login(page) {
   await page.goto("/login");
-  await page
-    .getByRole("button", { name: "Log In", exact: true })
-    .last()
-    .click();
+  await page.getByRole("heading", { name: "Unlock the full NexKey experience" })
+    .locator("..").getByRole("button", { name: "Log In", exact: true }).click();
   await page
     .getByRole("textbox", { name: "Email", exact: true })
     .fill("buyer@example.com");
@@ -203,6 +222,9 @@ test("signup → verification → new Buy Box → settings → matching → prop
   page.on("pageerror", (error) => errors.push(error.message));
   const state = await fixtures(page);
   await page.goto("/login?mode=signup");
+  await page.getByLabel("Full name", { exact: true }).fill("Test Buyer");
+  await page.getByLabel("Phone number", { exact: true }).fill("+12125550123");
+  await page.getByLabel("ZIP codes of interest", { exact: true }).fill("07030, 10001, 07030");
   await page.getByLabel("Email", { exact: true }).fill("buyer@example.com");
   await page.getByLabel("Password", { exact: true }).fill("test-password-123");
   await page.getByRole("button", { name: "Sign Up", exact: true }).click();
@@ -210,6 +232,7 @@ test("signup → verification → new Buy Box → settings → matching → prop
     page.getByRole("button", { name: "I've verified my email" }),
   ).toBeVisible();
   await expect.poll(() => state.outbox).toContain("VERIFY_EMAIL");
+  expect(state.profile).toEqual({ name: "Test Buyer", phone: "+12125550123", zipCodes: ["07030", "10001"] });
   state.verified = true;
   await page.getByRole("button", { name: "I've verified my email" }).click();
   await expect(
@@ -304,23 +327,26 @@ test("existing Buy Box loads, edits persist, and scores appear in browse views",
   await expect(page.getByText("92", { exact: true })).toBeVisible();
 });
 
-test("forgot password sends reset request and verification can be resent", async ({
+test("forgot password verifies email OTP and verification email can be resent", async ({
   page,
 }) => {
   const state = await fixtures(page);
   await page.goto("/login");
-  await page
-    .getByRole("button", { name: "Log In", exact: true })
-    .last()
-    .click();
+  await page.getByRole("heading", { name: "Unlock the full NexKey experience" })
+    .locator("..").getByRole("button", { name: "Log In", exact: true }).click();
   await page.getByRole("button", { name: "Forgot password?" }).click();
-  await page.getByLabel("Email", { exact: true }).fill("buyer@example.com");
-  await page
-    .getByRole("button", { name: "Send reset link", exact: true })
-    .click();
-  await expect(page.getByRole("status")).toContainText("If an account exists");
-  expect(state.outbox).toContain("PASSWORD_RESET");
+  await page.getByLabel("Account email", { exact: true }).fill("buyer@example.com");
+  await page.getByRole("button", { name: "Send verification code", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("If this matches an eligible account");
+  expect(state.recoveryRequests).toEqual([{ channel: "email", destination: "buyer@example.com" }]);
+  await page.getByLabel("Verification code", { exact: true }).fill("123456");
+  await page.getByLabel("New password", { exact: true }).fill("new-password-123");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("new-password-123");
+  await page.getByRole("button", { name: "Verify code and reset password", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Your password has been reset");
+  expect(state.recoveryCompleted).toBe(true);
   await page.getByRole("button", { name: "Back to sign in" }).click();
+  await page.getByLabel("Email", { exact: true }).fill("buyer@example.com");
   await page.getByLabel("Password", { exact: true }).fill("test-password-123");
   await page.getByRole("button", { name: "Sign In", exact: true }).click();
   await page.getByRole("button", { name: "Resend verification email" }).click();
@@ -363,10 +389,8 @@ test("unknown pages and unavailable listings offer recovery; login form is keybo
   await page.getByRole("link", { name: "Back to Buy Deals" }).click();
   await expect(page).toHaveURL(/\/deals$/);
   await page.goto("/login");
-  await page
-    .getByRole("button", { name: "Log In", exact: true })
-    .last()
-    .click();
+  await page.getByRole("heading", { name: "Unlock the full NexKey experience" })
+    .locator("..").getByRole("button", { name: "Log In", exact: true }).click();
   await page.getByLabel("Email", { exact: true }).focus();
   await page.keyboard.press("Tab");
   await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
@@ -395,4 +419,48 @@ test("render failures show a recoverable application error", async ({
   await expect(page.getByRole("button", { name: "Reload page" })).toBeVisible();
   await page.getByRole("link", { name: "Return home" }).click();
   await expect(page).toHaveURL("/");
+});
+
+
+test("phone recovery sends SMS, handles invalid codes, and allows changing delivery method", async ({ page }) => {
+  const state = await fixtures(page);
+  await page.goto("/login");
+  await page.getByRole("heading", { name: "Unlock the full NexKey experience" })
+    .locator("..").getByRole("button", { name: "Log In", exact: true }).click();
+  await page.getByRole("button", { name: "Forgot password?" }).click();
+  await page.getByRole("radio", { name: "Phone (SMS)", exact: true }).check();
+  await page.getByLabel("Verified account phone number").fill("+12125550123");
+  await page.getByRole("button", { name: "Send verification code", exact: true }).click();
+  await expect(page.getByLabel("Verification code", { exact: true })).toBeVisible();
+  expect(state.recoveryRequests).toEqual([{ channel: "sms", destination: "+12125550123" }]);
+  await expect(page.getByRole("button", { name: /Resend code in/ })).toBeDisabled();
+  await page.getByLabel("Verification code", { exact: true }).fill("000000");
+  await page.getByLabel("New password", { exact: true }).fill("new-password-123");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("different-password");
+  await page.getByRole("button", { name: "Verify code and reset password" }).click();
+  await expect(page.getByRole("alert")).toContainText("passwords do not match");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("new-password-123");
+  await page.getByRole("button", { name: "Verify code and reset password" }).click();
+  await expect(page.getByRole("alert")).toContainText("invalid or expired");
+  expect(state.recoveryCompleted).toBe(false);
+  await page.getByRole("button", { name: "Change email or phone" }).click();
+  await page.getByRole("radio", { name: "Email", exact: true }).check();
+  await expect(page.getByLabel("Account email", { exact: true })).toHaveValue("");
+});
+
+
+test("signup retries a failed profile save without creating a second account", async ({ page }) => {
+  const state = await fixtures(page, { profileFailures: 1 });
+  await page.goto("/login?mode=signup");
+  await page.getByLabel("Full name", { exact: true }).fill("Test Buyer");
+  await page.getByLabel("Phone number", { exact: true }).fill("+12125550123");
+  await page.getByLabel("ZIP codes of interest", { exact: true }).fill("07030, 10001");
+  await page.getByLabel("Email", { exact: true }).fill("buyer@example.com");
+  await page.getByLabel("Password", { exact: true }).fill("test-password-123");
+  await page.getByRole("button", { name: "Sign Up", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("details could not be saved");
+  await page.getByRole("button", { name: "Save details", exact: true }).click();
+  await expect(page).toHaveURL(/\/deals$/);
+  expect(state.signupCount).toBe(1);
+  expect(state.profile.zipCodes).toEqual(["07030", "10001"]);
 });
